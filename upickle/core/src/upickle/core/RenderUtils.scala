@@ -86,51 +86,50 @@ object RenderUtils{
     // calling `.makeString().getBytes(UTF_8)` on `unicodeCharBuilder`, since
     // we don't allocate a temporary String and Array[Byte]
     //
-    // Taken from https://stackoverflow.com/a/9670279
+    // Encode as UTF-8 following the table in RFC 3629, section 3: read one
+    // code point (joining a surrogate pair), then write 1 to 4 bytes for it.
 
     unicodeCharBuilder.reset()
     escapeChar0(i0, len0, unicodeCharBuilder, s, escapeUnicode, wrapQuotes)
 
-    val xs: Array[Char] = unicodeCharBuilder.arr
-    val len = unicodeCharBuilder.length
-    sb.ensureLength(len * 3) // worst case
-    val ys: Array[Byte] = sb.arr
-    var i = 0
-    var j = sb.length // i for chars; j for bytes
-    while (i < len) { // fill ys with bytes
-      val c = xs(i)
-      if (c < 0x80) {
-        ys(j) = c.toByte
-        i = i + 1
-        j = j + 1
-      } else if (c < 0x800) {
-        ys(j) = (0xc0 | (c >> 6)).toByte
-        ys(j + 1) = (0x80 | (c & 0x3f)).toByte
-        i = i + 1
-        j = j + 2
-      } else if (Character.isHighSurrogate(c)) {
-        if (len - i < 2) throw new Exception("overflow")
-        val d = xs(i + 1)
-        val uc: Int =
-          if (Character.isLowSurrogate(d)) Character.toCodePoint(c, d)
-          else throw new Exception("malformed")
-        ys(j) = (0xf0 | ((uc >> 18))).toByte
-        ys(j + 1) = (0x80 | ((uc >> 12) & 0x3f)).toByte
-        ys(j + 2) = (0x80 | ((uc >> 6) & 0x3f)).toByte
-        ys(j + 3) = (0x80 | (uc & 0x3f)).toByte
-        i = i + 2 // 2 chars
-        j = j + 4
-      } else if (Character.isLowSurrogate(c)) {
-        throw new Exception("malformed")
+    val chars: Array[Char] = unicodeCharBuilder.arr
+    val n = unicodeCharBuilder.length
+    sb.ensureLength(n * 3) // worst case
+    val out: Array[Byte] = sb.arr
+    var src = 0
+    var dst = sb.length
+    while (src < n) {
+      var cp: Int = chars(src)
+      src += 1
+      if (cp >= 0xd800 && cp <= 0xdfff) {
+        if (cp >= 0xdc00) throw new Exception("malformed")
+        if (src >= n) throw new Exception("overflow")
+        val low: Int = chars(src)
+        if (low < 0xdc00 || low > 0xdfff) throw new Exception("malformed")
+        src += 1
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00)
+      }
+      if (cp < 0x80) {
+        out(dst) = cp.toByte
+        dst += 1
+      } else if (cp < 0x800) {
+        out(dst) = (0xc0 | (cp >> 6)).toByte
+        out(dst + 1) = (0x80 | (cp & 0x3f)).toByte
+        dst += 2
+      } else if (cp < 0x10000) {
+        out(dst) = (0xe0 | (cp >> 12)).toByte
+        out(dst + 1) = (0x80 | ((cp >> 6) & 0x3f)).toByte
+        out(dst + 2) = (0x80 | (cp & 0x3f)).toByte
+        dst += 3
       } else {
-        ys(j) = (0xe0 | (c >> 12)).toByte
-        ys(j + 1) = (0x80 | ((c >> 6) & 0x3f)).toByte
-        ys(j + 2) = (0x80 | (c & 0x3f)).toByte
-        i = i + 1
-        j = j + 3
+        out(dst) = (0xf0 | (cp >> 18)).toByte
+        out(dst + 1) = (0x80 | ((cp >> 12) & 0x3f)).toByte
+        out(dst + 2) = (0x80 | ((cp >> 6) & 0x3f)).toByte
+        out(dst + 3) = (0x80 | (cp & 0x3f)).toByte
+        dst += 4
       }
     }
-    sb.length = j
+    sb.length = dst
   }
 
   def escapeChar(unicodeCharBuilder: upickle.core.CharBuilder,
@@ -177,39 +176,37 @@ object RenderUtils{
     sb
   }
 
-  def intStringSize(x0: Int): Int = {
-    // Taken from java.lang.Int.stringSize
-    var x = x0
-    var d = 1
-    if (x >= 0) {
-      d = 0
-      x = -x
-    }
-    var p = -10
-    var i = 1
-    while(i <= 10){
-      if (x > p) return i + d
-      p = 10 * p
-      i += 1
-    }
-    10 + d
-  }
+  // Number of chars needed to print x in decimal, sign included.
+  def intStringSize(x: Int): Int =
+    if (x >= 0) positiveIntDigits(x)
+    else if (x == Int.MinValue) 11
+    else positiveIntDigits(-x) + 1
 
-  def longStringSize(x0: Long): Int = {
-    // Taken from java.lang.Long.stringSize
-    var x = x0
-    var d = 1
-    if (x >= 0) {
-      d = 0
-      x = -x
+  def longStringSize(x: Long): Int =
+    if (x >= 0) positiveLongDigits(x)
+    else if (x == Long.MinValue) 20
+    else positiveLongDigits(-x) + 1
+
+  private def positiveIntDigits(x: Int): Int =
+    if (x < 100000) {
+      if (x < 100) { if (x < 10) 1 else 2 }
+      else if (x < 1000) 3
+      else if (x < 10000) 4
+      else 5
+    } else {
+      if (x < 10000000) { if (x < 1000000) 6 else 7 }
+      else if (x < 100000000) 8
+      else if (x < 1000000000) 9
+      else 10
     }
-    var p: Long = -10
-    var i = 1
-    while (i <= 18){
-      if (x > p) return i + d
-      p = 10 * p
-      i += 1
+
+  private def positiveLongDigits(x: Long): Int =
+    if (x <= Int.MaxValue) positiveIntDigits(x.toInt)
+    else {
+      var digits = 10
+      var rest = x / 10000000000L
+      while (rest > 0) { digits += 1; rest /= 10 }
+      digits
     }
-    19 + d
-  }
 }
+
